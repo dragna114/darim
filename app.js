@@ -1,42 +1,33 @@
-const REPO=location.hostname==="dragna114.github.io"?"dragna114/darim-data":"" // owner/repo
-const API="" // https://....workers.dev
+const API="https://family-gifts.dragna114.workers.dev" // https://....workers.dev
 const $=s=>document.querySelector(s),el=(tag,t)=>{let a=document.createElement(tag);a.textContent=t;return a}
-const dlg=$('dialog'),form=$('form'),auth=$('#auth'),kid=$('#kid'),statusFilter=$('#status'),main=$('main'),note=$('#note'),local=!API&&!REPO
-let items=[],version='0',token='',holiday=0,index=-1,editing=false,busy=false,ready=local
-const encode=s=>btoa(unescape(encodeURIComponent(s)))
-async function github(body){
- let r=await fetch('https://api.github.com/repos/'+REPO+'/contents/gifts.json',{method:body?'PUT':'GET',cache:'no-store',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:body&&JSON.stringify(body)})
- if(!r.ok)throw Error(r.status===409?'Обновите страницу, список изменился':'GitHub '+r.status+' — проверьте токен, доступ к репозиторию и файл gifts.json')
- return r.json()
-}
+const dlg=$('dialog'),form=$('form'),auth=$('#auth'),kid=$('#kid'),statusFilter=$('#status'),main=$('main'),note=$('#note'),local=!API
+let items=[],version='0',token=API?localStorage.getItem('darimSession')||'':'',holiday=0,index=-1,editing=false,busy=false,ready=local
 async function worker(body){
- let r=await fetch(API,body?{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'})
- let data=await r.json();if(!r.ok)throw Error(data);return data
+ let r=await fetch(API,body?{method:'POST',headers:{Authorization:body.action==='login'?'':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}:{cache:'no-store'})
+ let data=await r.json();if(r.status===403){token='';localStorage.removeItem('darimSession');render()}if(!r.ok)throw Error(data);return data
 }
 async function refresh(){
- if(REPO){let d=await github();items=JSON.parse(decodeURIComponent(escape(atob(d.content))));version=d.sha}
- else if(API)({items,version}=await worker())
+ if(API)({items,version}=await worker())
  else items=JSON.parse(localStorage.getItem('gifts')||'[]')
  ready=true;render()
 }
 async function commit(next){
- if(REPO){let s=encode(JSON.stringify(next));if(s.length>1350000)throw Error('Файл почти 1 МБ. Уменьшите число фото.');version=(await github({message:'Update gifts',content:s,sha:version})).content.sha}
- else if(API){await worker({items:next,version});return refresh()}
+ if(API){await worker({items:next,version});return refresh()}
  else localStorage.setItem('gifts',JSON.stringify(next))
  items=next;render()
 }
 function render(){
  let edit=local||!!token
- auth.hidden=local;auth.textContent=edit?'Выйти':REPO?'Ввести токен':'Ввести ключ'
+ auth.hidden=local;auth.textContent=edit?'Выйти':'Войти'
  $('#add').hidden=!edit||!ready
  let names=[...new Set(items.map(x=>x.child).filter(Boolean))],old=kid.value
  kid.replaceChildren(new Option('Все дети',''),...names.map(n=>new Option(n,n)));kid.value=names.includes(old)?old:''
  $('#kids').replaceChildren(...names.map(n=>new Option(n,n)))
  let done=items.filter(x=>x.done).length
- $('#count').textContent=ready?'Заказано '+done+' из '+items.length:REPO?'Войдите для просмотра списка':'Загрузка…'
+ $('#count').textContent=ready?'Заказано '+done+' из '+items.length:'Загрузка…'
  $('#bar').max=items.length||1;$('#bar').value=done
  main.replaceChildren()
- note.textContent=local?'Локальный режим · Список хранится только в этом браузере':REPO?'Хранилище GitHub · Токен действует в этой вкладке до перезагрузки':'Общий семейный список'
+ note.textContent=local?'Локальный режим · Список хранится только в этом браузере':'Общий семейный список'
  if(!ready)return
  items.forEach((x,i)=>{
  if(holiday&&x.event!==holiday-1||kid.value&&kid.value!==x.child||statusFilter.selectedIndex&&+!!x.done!==statusFilter.selectedIndex-1)return
@@ -58,11 +49,11 @@ function openForm(i,login=false){
  if(busy)return
  editing=!login;index=i;form.reset();$('#error').textContent=''
  $('#login').hidden=editing;$('#fields').hidden=login
- $('h2').textContent=login?(REPO?'Токен GitHub':'Вход'):i<0?'Новый подарок':'Изменить подарок'
+ $('h2').textContent=login?'Вход для семьи':i<0?'Новый подарок':'Изменить подарок'
  let x=items[i];$('#title').value=x?.name||'';$('#url').value=x?.url||'';$('#child').value=x?.child||kid.value;$('#event').selectedIndex=x?.event??Math.max(0,holiday-1)
- dlg.showModal()
+ $('#save').textContent=login?'Войти':'Сохранить';preview.replaceChildren();dlg.showModal()
 }
-auth.onclick=()=>{if(busy)return;if(token){token='';if(REPO){items=[];ready=false}render()}else openForm(-1,true)}
+auth.onclick=()=>{if(busy)return;if(token){token='';localStorage.removeItem('darimSession');render()}else openForm(-1,true)}
 $('#add').onclick=()=>openForm(-1)
 $('#cancel').onclick=()=>{if(!busy)dlg.close()}
 dlg.oncancel=e=>{if(busy)e.preventDefault()}
@@ -74,16 +65,12 @@ async function resize(file){
 form.onsubmit=async e=>{
  e.preventDefault();if(busy)return;busy=true;$('#save').disabled=true;$('#error').textContent='Сохраняем…'
  try{
- if(!editing){token=$('#key').value.trim();if(!token)throw Error('Введите ключ');if(REPO)await refresh();else{await worker({action:'login'});render()}}
+ if(!editing){token=$('#key').value;if(!token)throw Error('Введите пароль');token=await worker({action:'login',password:token});localStorage.setItem('darimSession',token);render()}
  else{
  let name=$('#title').value.trim(),url=$('#url').value.trim(),child=$('#child').value.trim(),event=$('#event').selectedIndex,file=$('#file').files[0],x=items[index]
  if(!name||!valid(url))throw Error('Введите название и HTTPS-ссылку на Ozon или Wildberries')
  let img=file?await resize(file):x?.url===url?x.img:''
- if(!img&&API&&!REPO)img=await worker({action:'photo',url}).catch(()=>'')
- if(!img&&new URL(url).hostname.includes('wildberries.')){
- let id=url.match(/catalog\/(\d+)/i)?.[1],v=Math.floor(id/100000),n=[143,287,431,719,1007,1061,1115,1169,1313,1601,1655,1919,2045,2189,2405,2621,2837,3053,3269,3485,3701,3917,4133,4349,4565,4781,4997,5213,5429,5645].findIndex(a=>v<=a)+1
- if(id&&n)img='https://basket-'+String(n).padStart(2,'0')+'.wbbasket.ru/vol'+v+'/part'+Math.floor(id/1000)+'/'+id+'/images/big/1.webp'
- }
+ if(!img&&API)img=await lookup(url)
  let next=items.slice(),gift={name,url,child,event,img,done:x?.done||false}
  if(x)next[index]=gift;else next.unshift(gift)
  await commit(next);kid.value='';statusFilter.selectedIndex=0;$('nav button').click()
@@ -91,5 +78,45 @@ form.onsubmit=async e=>{
  dlg.close()
  }catch(err){if(!editing)token='';$('#error').textContent=err.message}finally{busy=false;$('#save').disabled=false}
 }
-render();if(!REPO)refresh().catch(e=>note.textContent=e.message)
+render();refresh().catch(e=>note.textContent=e.message)
 
+
+if(API)setInterval(()=>{if(!busy&&!dlg.open&&!document.hidden)refresh().catch(()=>{})},30000)
+
+
+const preview=el('div','')
+$('#url').parentElement.after(preview)
+let lastUrl,pending,timer
+function lookup(url){
+ if(lastUrl===url)return pending
+ lastUrl=url
+ return pending=findPhoto(url)
+}
+async function findPhoto(url){
+ let img=''
+  if(!img&&new URL(url).hostname.includes('wildberries.')){
+ let id=url.match(/catalog\/(\d+)/i)?.[1],v=Math.floor(id/100000),n=[143,287,431,719,1007,1061,1115,1169,1313,1601,1655,1919,2045,2189,2405,2621,2837,3053,3269,3485,3701,3917,4133,4349,4565,4781,4997,5213,5429,5645].findIndex(a=>v<=a)+1
+ if(id&&n)img='https://basket-'+String(n).padStart(2,'0')+'.wbbasket.ru/vol'+v+'/part'+Math.floor(id/1000)+'/'+id+'/images/big/1.webp'
+ }
+
+ if(img&&await loads(img))return img
+ img=await worker({action:'photo',url}).catch(()=>'')
+ return img&&img.startsWith('https://')&&await loads(img)?img:''
+}
+function loads(src){return new Promise(resolve=>{
+ const pic=new Image();pic.referrerPolicy='no-referrer'
+ pic.onload=()=>resolve(true);pic.onerror=()=>resolve(false)
+ setTimeout(()=>resolve(false),4000);pic.src=src
+})}
+$('#url').oninput=()=>{
+ clearTimeout(timer);preview.replaceChildren()
+ const url=$('#url').value.trim()
+ if(!valid(url)||!API)return
+ preview.textContent='Ищем фото…'
+ timer=setTimeout(async()=>{
+ let src=await lookup(url)
+ if(!dlg.open||$('#url').value.trim()!==url)return
+ if(!src){preview.textContent='Фото недоступно. Можно добавить своё или сохранить без фото.';return}
+ const pic=new Image();pic.referrerPolicy='no-referrer';pic.src=src;pic.style.height='110px';preview.replaceChildren(pic)
+ },450)
+}
