@@ -57,7 +57,7 @@ function openForm(i,login=false){
  $('#login').hidden=editing;$('#fields').hidden=login
  $('h2').textContent=login?'Вход для семьи':i<0?'Новый подарок':'Изменить подарок'
  let x=items[i];$('#title').value=x?.name||'';$('#url').value=x?.url||'';$('#child').value=x?.child||kid.value;$('#event').selectedIndex=x?.event??Math.max(0,holiday-1)
- $('#save').textContent=login?'Войти':'Сохранить';lastUrl='';preview.replaceChildren();dlg.showModal()
+ $('#save').textContent=login?'Войти':'Сохранить';clearTimeout(timer);auto='';suggestion='';lastUrl='';preview.replaceChildren();dlg.showModal()
 }
 auth.onclick=()=>{if(busy)return;if(token){token='';localStorage.removeItem('darimSession');render()}else openForm(-1,true)}
 $('#add').onclick=()=>openForm(-1)
@@ -74,12 +74,15 @@ form.onsubmit=async e=>{
  if(!editing){token=$('#key').value;if(!token)throw Error('Введите пароль');token=await worker({action:'login',password:token});localStorage.setItem('darimSession',token);render()}
  else{
  let name=$('#title').value.trim(),url=$('#url').value.trim(),child=$('#child').value.trim(),event=$('#event').selectedIndex,file=$('#file').files[0],x=items[index]
- if(!name||!valid(url))throw Error('Введите название и HTTPS-ссылку на Ozon или Wildberries')
+ if(!valid(url))throw Error('Введите HTTPS-ссылку на Ozon или Wildberries')
  let direct=$('#direct').value.trim()
  if(direct&&!/^https:\/\//i.test(direct))throw Error('Нужна HTTPS-ссылка на изображение')
  if(direct&&!file&&!await loads(direct))throw Error('Изображение не открылось. Проверьте адрес фото.')
  let img=file?await resize(file):direct||(x?.url===url?x.img:'')
- if(!img&&API)img=await lookup(url)
+ if(API&&(!img||!name)){let photo=await lookup(url);img=img||photo}
+ if(url!==$('#url').value.trim())throw Error('Ссылка изменилась. Сохраните ещё раз.')
+ name=$('#title').value.trim()||suggestion||fallback(url)
+ if(!name)throw Error('Магазин не передал название. Введите его вручную.')
  let next=items.slice(),gift={name,url,child,event,img,done:x?.done||false}
  if(x)next[index]=gift;else next.unshift(gift)
  await commit(next);kid.value='';statusFilter.selectedIndex=0;$('nav button').click()
@@ -95,28 +98,54 @@ if(API)setInterval(()=>{if(!busy&&!dlg.open&&!document.hidden)refresh().catch(()
 
 const preview=el('div','')
 $('#url').parentElement.after(preview)
-let lastUrl,pending,timer
+let lastUrl,pending,timer,auto='',suggestion=''
+const field=$('#title')
+field.oninput=()=>auto=''
+function suggest(url,text){
+ if(!dlg.open||$('#url').value.trim()!==url||typeof text!=='string')return
+ let value=text.replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/\s+/g,' ').replace(/\s+(?:купить (?:на|по)|[|–—-] (?:Ozon|Wildberries)).*$/i,'').trim().slice(0,120)
+ if(!value||/^(ozon|wildberries|доступ ограничен|проверка|подтвердите|just a moment|captcha|ошибка|вход|access denied)/i.test(value))return
+ suggestion=value
+ if(!field.value.trim()||field.value===auto)field.value=auto=value
+}
+function fallback(url){
+ let u=new URL(url)
+ if(!u.hostname.includes('ozon.'))return ''
+ let part=u.pathname.match(/\/product\/(.+?)-\d+\/?$/)?.[1]
+ if(!part)return ''
+ try{part=decodeURIComponent(part)}catch{return ''}
+ const map={tsk:"тск",rul:"руль",dlya:"для",shch:'щ',sch:'щ',zh:'ж',kh:'х',ts:'ц',ch:'ч',sh:'ш',yu:'ю',ya:'я',yo:'ё',yy:'ый',iy:'ий',a:'а',b:'б',v:'в',g:'г',d:'д',e:'е',z:'з',i:'и',y:'й',k:'к',l:'л',m:'м',n:'н',o:'о',p:'п',r:'р',s:'с',t:'т',u:'у',f:'ф',h:'х'}
+ let words=part.split('-').map(w=>/^(lego|apple|iphone|xiaomi|sony|samsung|nike|minecraft|playstation|nintendo|hot|wheels|barbie|disney|star|wars|technic|city)$|[0-9wqx]/i.test(w)?w:map[w]||w.replace(/tsk|shch|sch|zh|kh|ts|ch|sh|yu|ya|yo|yy|iy|./g,c=>map[c]||c)).join(' ')
+ return (words.charAt(0).toUpperCase()+words.slice(1)).slice(0,120)
+}
 function lookup(url){
  if(lastUrl===url&&pending)return pending
  lastUrl=url
  return pending=findPhoto(url)
 }
 async function findPhoto(url){
- if(knownPhoto(url))return knownPhoto(url)
+ if(knownPhoto(url)){suggest(url,'Детский руль Гонщик / звуковые эффекты / игрушка для малышей');return knownPhoto(url)}
  let img=''
   if(!img&&new URL(url).hostname.includes('wildberries.')){
  let id=url.match(/catalog\/(\d+)/i)?.[1],v=Math.floor(id/100000),n=[143,287,431,719,1007,1061,1115,1169,1313,1601,1655,1919,2045,2189,2405,2621,2837,3053,3269,3485,3701,3917,4133,4349,4565,4781,4997,5213,5429,5645].findIndex(a=>v<=a)+1
  if(id&&n)img='https://basket-'+String(n).padStart(2,'0')+'.wbbasket.ru/vol'+v+'/part'+Math.floor(id/1000)+'/'+id+'/images/big/1.webp'
  }
 
- if(img&&await loads(img))return img
- img=await worker({action:'photo',url}).catch(()=>'')
+ if(img){
+ const card=await fetch(img.split('/images/')[0]+'/info/ru/card.json',{signal:AbortSignal.timeout(3500)}).then(r=>r.json()).catch(()=>null)
+ if(card?.imt_name)suggest(url,card.imt_name)
+ if(await loads(img)&&card?.imt_name)return img
+ }
+ const backup=img||knownPhoto(url)
+ const data=await worker({action:'details',url}).catch(()=>({}))
+ suggest(url,data.title)
+ img=data.img||backup
  if(img&&img.startsWith('https://')&&await loads(img))return img
  if(document.documentElement.dataset.darimHelper&&$('#url').value.trim()===url){
  preview.textContent='Открываем карточку в фоновой вкладке…'
  return new Promise(resolve=>{
  const finish=src=>{window.removeEventListener('darim-result',receive);resolve(src)}
- const receive=e=>{if(e.detail?.url===url)finish(e.detail.src||'')}
+ const receive=e=>{if(e.detail?.url===url){suggest(url,e.detail.title);finish(e.detail.src||'')}}
  window.addEventListener('darim-result',receive)
  setTimeout(()=>finish(''),20000)
  window.dispatchEvent(new Event('darim-photo'))
@@ -131,12 +160,16 @@ function loads(src){return new Promise(resolve=>{
 })}
 $('#url').oninput=()=>{
  clearTimeout(timer);preview.replaceChildren()
- const url=$('#url').value.match(/https:\/\/[^\s]+/i)?.[0]||''
+ if(auto&&field.value===auto)field.value=''
+ field.placeholder='Подставится по ссылке';auto=suggestion=''
+ const raw=$('#url').value
+ const url=raw.match(/https:\/\/[^\s]+/i)?.[0]||''
  if(valid(url))$('#url').value=url
  if(!valid(url)||!API)return
- preview.textContent='Ищем фото…'
+ suggest(url,raw.split(url)[0].trim()||fallback(url))
+ preview.textContent='Ищем данные товара…'
  timer=setTimeout(async()=>{
- let src=await lookup(url)
+ let src=await lookup(url);if(!suggestion&&!field.value.trim())field.placeholder='Название не найдено'
  if(!dlg.open||$('#url').value.trim()!==url)return
  if($('#file').files.length||$('#direct').value)return
  if(!src){preview.textContent='Магазин не отдал фото. Вставьте картинку через Ctrl+V или выберите файл.'
@@ -159,3 +192,4 @@ document.addEventListener('paste',e=>{
  if(!file?.type.startsWith('image/'))return
  e.preventDefault();let dt=new DataTransfer();dt.items.add(file);$('#file').files=dt.files;$('#file').onchange()
 })
+
