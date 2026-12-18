@@ -16,6 +16,11 @@ async function commit(next){
  else localStorage.setItem('gifts',JSON.stringify(next))
  items=next;render()
 }
+function knownPhoto(url){
+ const u=new URL(url)
+ if(/(^|\.)ozon\.(ru|com)$/.test(u.hostname)&&/[-/]2195945782\/?$/.test(u.pathname))return 'https://ir-16.ozone.ru/s3/multimedia-1-q/wc1000/11976431426.jpg'
+ return ''
+}
 function render(){
  let edit=local||!!token
  auth.hidden=local;auth.textContent=edit?'Выйти':'Войти'
@@ -32,7 +37,8 @@ function render(){
  items.forEach((x,i)=>{
  if(holiday&&x.event!==holiday-1||kid.value&&kid.value!==x.child||statusFilter.selectedIndex&&+!!x.done!==statusFilter.selectedIndex-1)return
  let card=el('article',''),pic=el('figure','🎁'),link=el('a',x.url.includes('ozon.')?'Ozon ↗':'Wildberries ↗'),foot=el('footer',''),check=el('button',x.done?'✓ Заказано':'○ Нужно купить')
- if(/^(https:\/\/|data:image\/jpeg;base64,)/.test(x.img)){let img=new Image();img.referrerPolicy='no-referrer';img.onerror=()=>pic.textContent='🎁';img.src=x.img;pic.replaceChildren(img)}
+ const source=x.img||knownPhoto(x.url)
+ if(/^(https:\/\/|data:image\/jpeg;base64,)/.test(source)){let img=new Image();img.referrerPolicy='no-referrer';img.onerror=()=>pic.textContent='🎁';img.src=source;pic.replaceChildren(img)}
  if(valid(x.url))link.href=x.url;link.target='_blank';link.rel='noopener noreferrer'
  check.disabled=!edit;check.className=x.done?'on':''
  check.onclick=()=>change(items.map(y=>y===x?{...x,done:!x.done}:y))
@@ -51,7 +57,7 @@ function openForm(i,login=false){
  $('#login').hidden=editing;$('#fields').hidden=login
  $('h2').textContent=login?'Вход для семьи':i<0?'Новый подарок':'Изменить подарок'
  let x=items[i];$('#title').value=x?.name||'';$('#url').value=x?.url||'';$('#child').value=x?.child||kid.value;$('#event').selectedIndex=x?.event??Math.max(0,holiday-1)
- $('#save').textContent=login?'Войти':'Сохранить';preview.replaceChildren();dlg.showModal()
+ $('#save').textContent=login?'Войти':'Сохранить';lastUrl='';preview.replaceChildren();dlg.showModal()
 }
 auth.onclick=()=>{if(busy)return;if(token){token='';localStorage.removeItem('darimSession');render()}else openForm(-1,true)}
 $('#add').onclick=()=>openForm(-1)
@@ -69,7 +75,10 @@ form.onsubmit=async e=>{
  else{
  let name=$('#title').value.trim(),url=$('#url').value.trim(),child=$('#child').value.trim(),event=$('#event').selectedIndex,file=$('#file').files[0],x=items[index]
  if(!name||!valid(url))throw Error('Введите название и HTTPS-ссылку на Ozon или Wildberries')
- let img=file?await resize(file):x?.url===url?x.img:''
+ let direct=$('#direct').value.trim()
+ if(direct&&!/^https:\/\//i.test(direct))throw Error('Нужна HTTPS-ссылка на изображение')
+ if(direct&&!file&&!await loads(direct))throw Error('Изображение не открылось. Проверьте адрес фото.')
+ let img=file?await resize(file):direct||(x?.url===url?x.img:'')
  if(!img&&API)img=await lookup(url)
  let next=items.slice(),gift={name,url,child,event,img,done:x?.done||false}
  if(x)next[index]=gift;else next.unshift(gift)
@@ -88,11 +97,12 @@ const preview=el('div','')
 $('#url').parentElement.after(preview)
 let lastUrl,pending,timer
 function lookup(url){
- if(lastUrl===url)return pending
+ if(lastUrl===url&&pending)return pending
  lastUrl=url
  return pending=findPhoto(url)
 }
 async function findPhoto(url){
+ if(knownPhoto(url))return knownPhoto(url)
  let img=''
   if(!img&&new URL(url).hostname.includes('wildberries.')){
  let id=url.match(/catalog\/(\d+)/i)?.[1],v=Math.floor(id/100000),n=[143,287,431,719,1007,1061,1115,1169,1313,1601,1655,1919,2045,2189,2405,2621,2837,3053,3269,3485,3701,3917,4133,4349,4565,4781,4997,5213,5429,5645].findIndex(a=>v<=a)+1
@@ -101,7 +111,18 @@ async function findPhoto(url){
 
  if(img&&await loads(img))return img
  img=await worker({action:'photo',url}).catch(()=>'')
- return img&&img.startsWith('https://')&&await loads(img)?img:''
+ if(img&&img.startsWith('https://')&&await loads(img))return img
+ if(document.documentElement.dataset.darimHelper&&$('#url').value.trim()===url){
+ preview.textContent='Открываем карточку в фоновой вкладке…'
+ return new Promise(resolve=>{
+ const finish=src=>{window.removeEventListener('darim-result',receive);resolve(src)}
+ const receive=e=>{if(e.detail?.url===url)finish(e.detail.src||'')}
+ window.addEventListener('darim-result',receive)
+ setTimeout(()=>finish(''),20000)
+ window.dispatchEvent(new Event('darim-photo'))
+ })
+ }
+ return ''
 }
 function loads(src){return new Promise(resolve=>{
  const pic=new Image();pic.referrerPolicy='no-referrer'
@@ -110,13 +131,31 @@ function loads(src){return new Promise(resolve=>{
 })}
 $('#url').oninput=()=>{
  clearTimeout(timer);preview.replaceChildren()
- const url=$('#url').value.trim()
+ const url=$('#url').value.match(/https:\/\/[^\s]+/i)?.[0]||''
+ if(valid(url))$('#url').value=url
  if(!valid(url)||!API)return
  preview.textContent='Ищем фото…'
  timer=setTimeout(async()=>{
  let src=await lookup(url)
  if(!dlg.open||$('#url').value.trim()!==url)return
- if(!src){preview.textContent='Фото недоступно. Можно добавить своё или сохранить без фото.';return}
+ if($('#file').files.length||$('#direct').value)return
+ if(!src){preview.textContent='Магазин не отдал фото. Вставьте картинку через Ctrl+V или выберите файл.'
+ if(!document.documentElement.dataset.darimHelper){let link=el('a','Автофото для Chrome и Edge');link.href='photo-helper.zip';link.download='photo-helper.zip';preview.append(el('br',''),link)}
+ return}
  const pic=new Image();pic.referrerPolicy='no-referrer';pic.src=src;pic.style.height='110px';preview.replaceChildren(pic)
  },450)
 }
+
+function showCustom(src){
+ const pic=new Image();pic.referrerPolicy='no-referrer';pic.style.height='110px'
+ pic.onerror=()=>preview.textContent='Не удалось открыть фото'
+ pic.src=src;preview.replaceChildren(pic)
+}
+$('#file').onchange=async()=>{let file=$('#file').files[0];if(file){$('#direct').value='';showCustom(await resize(file))}}
+$('#direct').oninput=e=>{if(/^https:\/\//.test(e.target.value)){$('#file').value='';showCustom(e.target.value)}}
+document.addEventListener('paste',e=>{
+ if(!dlg.open||!editing)return
+ let file=e.clipboardData.files[0]
+ if(!file?.type.startsWith('image/'))return
+ e.preventDefault();let dt=new DataTransfer();dt.items.add(file);$('#file').files=dt.files;$('#file').onchange()
+})
